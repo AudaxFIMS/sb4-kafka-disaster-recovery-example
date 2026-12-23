@@ -112,7 +112,7 @@
 <p style="font-size:24px;color:#6A7179">Kafka DR Starter</p>
 <p style="font-size:24px;color:#6A7179">4</p>
 </div>
-<aside>Три роли. Health checker наблюдает: раз в интервал (по умолчанию 5 с) спрашивает каждый кластер через AdminClient. Менеджер решает: считает подряд идущие неудачи и успехи, выбирает активный кластер по приоритету, учитывает окно failback-after и сохраняет состояние. Исполнители действуют: binding'и консьюмеров останавливаются на старом кластере и запускаются на новом, продюсер всегда пишет в активный. Репликация — MirrorMaker 2 с IdentityReplicationPolicy, чтобы имена топиков совпадали.</aside>
+<aside>Три роли. Health checker наблюдает: раз в интервал (по умолчанию 5 с) спрашивает каждый кластер через AdminClient. Менеджер решает: считает подряд идущие неудачи и успехи, выбирает активный кластер по приоритету, учитывает окно failback-after и сохраняет состояние. Исполнители действуют: binding'и консьюмеров останавливаются на старом кластере и запускаются на новом, продюсер всегда пишет в активный. Каждая группа переключается на своём потоке и под своей блокировкой, независимо от других. Репликация — MirrorMaker 2 с IdentityReplicationPolicy, чтобы имена топиков совпадали.</aside>
 </section></div>
 <div class="slide-wrap"><section id="failover" data-transition="fade" style="background:#0F1B2D;color:#F5F3EE;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:56px">
 <div style="display:flex;flex-direction:column;gap:16px">
@@ -123,7 +123,7 @@
 <div style="display:flex;flex-direction:column;gap:16px;border-top:4px solid #F0954F;padding:24px 0px 0px 0px">
 <p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:44px;font-weight:600;color:#F0954F">01</p>
 <h3 style="font-size:32px;font-weight:600;color:#F5F3EE">Проба</h3>
-<p style="font-size:26px;line-height:1.4;color:#B8C4D6">describeCluster каждые 5 с; глубокая проба проверяет лидеров партиций</p>
+<p style="font-size:26px;line-height:1.4;color:#B8C4D6">describeCluster каждые 5 с по часам; глубокая проба проверяет лидеров партиций</p>
 </div>
 <div style="display:flex;flex-direction:column;gap:16px;border-top:4px solid #F0954F;padding:24px 0px 0px 0px">
 <p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:44px;font-weight:600;color:#F0954F">02</p>
@@ -143,7 +143,7 @@
 <div style="display:flex;flex-direction:column;gap:16px;border-top:4px solid #F0954F;padding:24px 0px 0px 0px">
 <p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:44px;font-weight:600;color:#F0954F">05</p>
 <h3 style="font-size:32px;font-weight:600;color:#F5F3EE">Возврат</h3>
-<p style="font-size:26px;line-height:1.4;color:#B8C4D6">После 3 успешных проб и не раньше failback-after</p>
+<p style="font-size:26px;line-height:1.4;color:#B8C4D6">После 3 успешных проб, каждая в свой интервал, и не раньше failback-after</p>
 </div>
 </div>
 <p style="font-size:28px;line-height:1.4;color:#B8C4D6;width:1500px">Состояние переключения хранится в <span style="color:#F0954F">FailoverStateStore</span> (in-memory или Redis): окно failback-after переживает рестарт приложения.</p>
@@ -151,7 +151,7 @@
 <p style="font-size:24px;color:#8FA0B8">Kafka DR Starter</p>
 <p style="font-size:24px;color:#8FA0B8">5</p>
 </div>
-<aside>Цифры — значения по умолчанию, все настраиваются, в том числе отдельно для каждой группы кластеров. Продюсер может ускорить переключение: если отправка доказала, что кластер недоступен, он помечается нездоровым сразу, не дожидаясь проб. failback-after — время суток, до которого автоматический возврат на основной кластер запрещён (например, ночное окно обслуживания). Чтобы окно соблюдалось и после рестарта, состояние хранится во внешнем хранилище — в примере это Redis.</aside>
+<aside>Цифры — значения по умолчанию, все настраиваются, в том числе отдельно для каждой группы кластеров. Продюсер может ускорить переключение: если отправка доказала, что кластер недоступен, он помечается нездоровым сразу, не дожидаясь проб. failback-after — время суток, до которого автоматический возврат на основной кластер запрещён (например, ночное окно обслуживания). Чтобы окно соблюдалось и после рестарта, состояние хранится во внешнем хранилище — в примере это Redis. Пробы идут по часам: если раунд затянулся дольше интервала, пропущенные такты не догоняются пачкой, поэтому три успешные пробы — это три отдельных наблюдения, а не одно.</aside>
 </section></div>
 <div class="slide-wrap"><section id="no-loss" data-transition="fade" style="background:#F5F3EE;color:#1A2433;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:56px">
 <div style="display:flex;flex-direction:column;gap:16px">
@@ -211,7 +211,7 @@
 <div style="flex:1;display:flex;flex-direction:column;gap:28px">
 <div style="display:flex;flex-direction:column;gap:8px">
 <h3 style="font-size:32px;font-weight:600;color:#F5F3EE">Своя жизнь у каждой группы</h3>
-<p style="font-size:26px;line-height:1.4;color:#B8C4D6">Выборы, failover, failback-after, health-check и окружение — отдельно для core и analytics</p>
+<p style="font-size:26px;line-height:1.4;color:#B8C4D6">Выборы, failover, health-check, окружение и SSL — отдельно; группы переключаются параллельно</p>
 </div>
 <div style="display:flex;flex-direction:column;gap:8px">
 <h3 style="font-size:32px;font-weight:600;color:#F5F3EE">Продюсер по имени</h3>
@@ -227,7 +227,7 @@
 <p style="font-size:24px;color:#8FA0B8">Kafka DR Starter</p>
 <p style="font-size:24px;color:#8FA0B8">8</p>
 </div>
-<aside>Группа — это одна логическая Kafka со своими основным и резервными кластерами. В одном приложении их может быть несколько, и каждая переключается независимо: падение analytics не трогает core. Один физический кластер входит только в одну группу — это проверяется на старте. Продюсер адресуется по логическому имени, поэтому перенос топика в другую группу — только изменение конфигурации. Существующие конфигурации без групп продолжают работать без изменений.</aside>
+<aside>Группа — это одна логическая Kafka со своими основным и резервными кластерами. В одном приложении их может быть несколько, и каждая переключается независимо: падение analytics не трогает core. Один физический кластер входит только в одну группу — это проверяется на старте. Продюсер адресуется по логическому имени, поэтому перенос топика в другую группу — только изменение конфигурации. Группы не ждут друг друга: у каждой свой поток событий и своя блокировка, поэтому остановка консьюмеров одной группы не задерживает переключение другой. У группы могут быть свои SSL-настройки, общие настройки консьюмеров и продюсеров и автосоздание топиков. Существующие конфигурации без групп продолжают работать без изменений.</aside>
 </section></div>
 <div class="slide-wrap"><section id="bridge" data-transition="fade" style="background:#F5F3EE;color:#1A2433;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:44px">
 <div style="display:flex;flex-direction:column;gap:16px">
@@ -274,15 +274,15 @@
 </div>
 <div style="display:flex;flex-direction:column;gap:10px;background:#FCFBF8;border:1px solid #E2DED5;border-radius:16px;padding:28px">
 <h3 style="font-size:30px;font-weight:600;color:#1A2433">Поздний старт</h3>
-<p style="font-size:24px;line-height:1.4;color:#4A5568">Кластер, недоступный при старте, подключается, когда оживёт</p>
+<p style="font-size:24px;line-height:1.4;color:#4A5568">Кластер, недоступный при старте, подключается, когда оживёт, и стартует, только если группа на нём</p>
 </div>
 <div style="display:flex;flex-direction:column;gap:10px;background:#FCFBF8;border:1px solid #E2DED5;border-radius:16px;padding:28px">
 <h3 style="font-size:30px;font-weight:600;color:#1A2433">Топики везде</h3>
-<p style="font-size:24px;line-height:1.4;color:#4A5568">auto-create-topics создаёт их на всех кластерах заранее, а не в момент failover</p>
+<p style="font-size:24px;line-height:1.4;color:#4A5568">auto-create-topics создаёт их заранее на всех кластерах — всех групп или одной</p>
 </div>
 <div style="display:flex;flex-direction:column;gap:10px;background:#FCFBF8;border:1px solid #E2DED5;border-radius:16px;padding:28px">
-<h3 style="font-size:30px;font-weight:600;color:#1A2433">Schema Registry</h3>
-<p style="font-size:24px;line-height:1.4;color:#4A5568">Свой реестр у каждого кластера; Avro, JSON, native</p>
+<h3 style="font-size:30px;font-weight:600;color:#1A2433">Schema Registry и SSL</h3>
+<p style="font-size:24px;line-height:1.4;color:#4A5568">Реестр у каждого кластера; сертификат на кластер, группу или консьюмер</p>
 </div>
 <div style="display:flex;flex-direction:column;gap:10px;background:#FCFBF8;border:1px solid #E2DED5;border-radius:16px;padding:28px">
 <h3 style="font-size:30px;font-weight:600;color:#1A2433">Проверки на старте</h3>
@@ -301,7 +301,7 @@
 <p style="font-size:24px;color:#6A7179">Kafka DR Starter</p>
 <p style="font-size:24px;color:#6A7179">10</p>
 </div>
-<aside>Обзор остальных возможностей. Batch: режим split прогоняет записи по одной с дедупликацией и коммитом префикса, standard отдаёт обработчику весь конверт. Проверки на старте — важная часть философии: конфигурация, которая выглядит защищённой, но теряет данные (например, depends-on без ручного ack или асинхронная отправка), не стартует вовсе.</aside>
+<aside>Обзор остальных возможностей. Batch: режим split прогоняет записи по одной с дедупликацией и коммитом префикса, standard отдаёт обработчику весь конверт. Проверки на старте — важная часть философии: конфигурация, которая выглядит защищённой, но теряет данные (например, depends-on без ручного ack или асинхронная отправка), не стартует вовсе. SSL/SASL задаётся на пяти уровнях — от общего окружения до конкретного консьюмера или продюсера; AdminClient стартера видит уровень кластера.</aside>
 </section></div>
 <div class="slide-wrap"><section id="verified" data-transition="fade" style="background:#0F1B2D;color:#F5F3EE;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:56px">
 <div style="display:flex;flex-direction:column;gap:16px">
@@ -310,8 +310,8 @@
 </div>
 <div style="display:flex;gap:32px">
 <div style="flex:1;display:flex;flex-direction:column;gap:8px;border-top:4px solid #F0954F;padding:24px 0px 0px 0px">
-<p style="font-size:120px;font-weight:700;line-height:1;color:#F5F3EE">620</p>
-<p style="font-size:28px;line-height:1.4;color:#B8C4D6">тестов, 0 падений: 586 в стартере, 34 в примерах</p>
+<p style="font-size:120px;font-weight:700;line-height:1;color:#F5F3EE">633</p>
+<p style="font-size:28px;line-height:1.4;color:#B8C4D6">тестов, 0 падений: 599 в стартере, 34 в примерах</p>
 </div>
 <div style="flex:1;display:flex;flex-direction:column;gap:8px;border-top:4px solid #F0954F;padding:24px 0px 0px 0px">
 <p style="font-size:120px;font-weight:700;line-height:1;color:#F5F3EE">94%</p>
@@ -322,12 +322,12 @@
 <p style="font-size:28px;line-height:1.4;color:#B8C4D6">примеров, каждый прогнан вживую на своём docker-стенде</p>
 </div>
 </div>
-<p style="font-size:28px;line-height:1.5;color:#D6DEEA">Сценарии: failover и failback · потеря 1 из 3 брокеров без failover · падение группы-зависимости · max-hold · топик, созданный после старта · восстановление состояния из Redis после рестарта</p>
+<p style="font-size:28px;line-height:1.5;color:#D6DEEA">Сценарии: failover и failback · потеря 1 из 3 брокеров без failover · падение группы-зависимости · max-hold · топик, созданный после старта · восстановление состояния из Redis после рестарта · одновременный failover двух групп · кластер, поднятый после старта, и остановка на нём</p>
 <div style="position:absolute;left:128px;bottom:64px;width:1664px;display:flex;justify-content:space-between">
 <p style="font-size:24px;color:#8FA0B8">Kafka DR Starter</p>
 <p style="font-size:24px;color:#8FA0B8">11</p>
 </div>
-<aside>Кроме модульных тестов — мутационная проверка: в копию кода намеренно вносились ошибки, и тесты должны были их поймать. Тесты на многопоточность прогонялись многократно. Но главное — живые прогоны: несколько серьёзных проблем нашли только они, а не статическое ревью. Например, что запись на резервный кластер остаётся непрочитанной, и что binding, созданный после старта, нельзя было остановить.</aside>
+<aside>Кроме модульных тестов — мутационная проверка: в копию кода намеренно вносились ошибки, и тесты должны были их поймать. Тесты на многопоточность прогонялись многократно. Но главное — живые прогоны: несколько серьёзных проблем нашли только они, а не статическое ревью. Например, что запись на резервный кластер остаётся непрочитанной, и что binding, созданный после старта, нельзя было остановить. Позже прогон двух групп показал, что failover одной группы ждал остановки консьюмеров другой, а затянувшаяся проба порождала пачку проверок подряд, — оба исправлены.</aside>
 </section></div>
 <div class="slide-wrap"><section id="pros" data-transition="fade" style="background:#F5F3EE;color:#1A2433;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:48px">
 <div style="display:flex;flex-direction:column;gap:16px">
@@ -417,7 +417,7 @@
 <p style="font-size:24px;color:#8FA0B8">Kafka DR Starter</p>
 <p style="font-size:24px;color:#8FA0B8">13</p>
 </div>
-<aside>Честный список ограничений. Самое принципиальное — модель active-passive: стартер не делает active-active и не реплицирует данные сам. Exactly-once между разными Kafka невозможен в принципе: нет транзакции, охватывающей два кластера, поэтому ставка на идемпотентность получателя. Придержанная запись — осознанный компромисс «лучше видимая задержка, чем тихая потеря», ограниченный max-hold. Блок примерно 45 секунд на отсутствующем топике — поведение самого Spring Cloud Stream, оно задокументировано. Распознавание ошибок Schema Registry проверено по исходникам Confluent 8.2; при смене мажорной версии клиента это место стоит перепроверить.</aside>
+<aside>Честный список ограничений. Самое принципиальное — модель active-passive: стартер не делает active-active и не реплицирует данные сам. Exactly-once между разными Kafka невозможен в принципе: нет транзакции, охватывающей два кластера, поэтому ставка на идемпотентность получателя. Придержанная запись — осознанный компромисс «лучше видимая задержка, чем тихая потеря», ограниченный max-hold. Блок примерно 45 секунд на отсутствующем топике — поведение самого Spring Cloud Stream, оно задокументировано. Распознавание ошибок Schema Registry проверено по исходникам Confluent 8.2; при смене мажорной версии клиента это место стоит перепроверить. Остановка и повторный запуск контекста (context.stop/start) не поддерживаются — только перезапуск приложения.</aside>
 </section></div>
 <div class="slide-wrap"><section id="fit" data-transition="fade" style="background:#F5F3EE;color:#1A2433;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:48px">
 <div style="display:flex;flex-direction:column;gap:16px">

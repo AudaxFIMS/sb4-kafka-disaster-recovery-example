@@ -57,6 +57,7 @@ final class ClusterTopologyValidator {
         checkBrokersNotShared(topology);
         checkFunctionNamesUnique(topology);
         checkFailbackAfter(props, topology);
+        checkHealthCheckTimings(props, topology);
         warnSchemaRegistryOverrides(props, topology);
         return topology;
     }
@@ -111,6 +112,32 @@ final class ClusterTopologyValidator {
                                 .formatted(failbackAfter, group.name(), path), e);
             }
         }
+    }
+
+    /**
+     * The health checker schedules a group's next round {@code interval-ms} after the last one
+     * was due; zero or less would start rounds back to back, each opening an AdminClient per
+     * cluster. A timeout of zero or less fails every probe, and so fails the group over.
+     */
+    private static void checkHealthCheckTimings(KafkaClusterProperties props, ClusterTopology topology) {
+        for (Group group : topology.groups()) {
+            boolean declared = props.getClusterGroups() != null
+                    && props.getClusterGroups().containsKey(group.name());
+            requirePositive("interval-ms", group.healthCheck().getIntervalMs(), group.name(), declared);
+            requirePositive("timeout-ms", group.healthCheck().getTimeoutMs(), group.name(), declared);
+        }
+    }
+
+    private static void requirePositive(String key, long value, String group, boolean declared) {
+        if (value > 0) {
+            return;
+        }
+        String path = declared
+                ? "kafka-dr.cluster-groups.%s.health-check.%s (or kafka-dr.health-check.%s)".formatted(group, key, key)
+                : "kafka-dr.health-check." + key;
+        throw new IllegalStateException(
+                "health-check %s of group '%s' (%s) is %d; it must be greater than zero"
+                        .formatted(key, group, path, value));
     }
 
     private static void checkBootstrapServers(ClusterTopology topology) {

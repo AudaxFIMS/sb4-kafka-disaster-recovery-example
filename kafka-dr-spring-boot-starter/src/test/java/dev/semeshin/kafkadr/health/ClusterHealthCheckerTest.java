@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -372,6 +373,66 @@ class ClusterHealthCheckerTest {
         Thread.sleep(200);
         verify(mgr, never()).reportHealth(anyString(), anyBoolean());
         checker.shutdown();
+    }
+
+    @Test
+    void roundLongerThanTheIntervalIsFollowedByOneRoundNotABurst() throws Exception {
+        props.getHealthCheck().setIntervalMs(100);
+        props.getHealthCheck().setTimeoutMs(2000);
+        stubDescribeCluster("cid");
+        List<Long> roundStarts = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        when(factory.create(anyString(), anyInt(), any())).thenAnswer(inv -> {
+            roundStarts.add(System.nanoTime());
+            if (roundStarts.size() == 2) {
+                Thread.sleep(550);   // a broker that takes five intervals to answer
+            }
+            return adminClient;
+        });
+
+        ClusterHealthChecker checker = new ClusterHealthChecker(props, mgr, factory);
+        checker.start();
+        try {
+            Thread.sleep(1200);
+        } finally {
+            checker.shutdown();
+        }
+
+        List<Long> starts = List.copyOf(roundStarts);
+        assertThat(starts.size()).isGreaterThanOrEqualTo(5);
+        // Fixed rate would make up the five missed ticks back to back, and a recovery-threshold of
+        // 3 would pass within milliseconds on one observation. No two rounds start closer than the
+        // interval, the one right after the long round included.
+        for (int i = 1; i < starts.size(); i++) {
+            long gapMs = TimeUnit.NANOSECONDS.toMillis(starts.get(i) - starts.get(i - 1));
+            assertThat(gapMs).as("gap before round %d", i).isGreaterThanOrEqualTo(90);
+        }
+        // ...nor is the rhythm stretched: the round after the long one starts as soon as it ends.
+        long afterLongMs = TimeUnit.NANOSECONDS.toMillis(starts.get(2) - starts.get(1));
+        assertThat(afterLongMs).isLessThan(700);
+    }
+
+    @Test
+    void anErrorInOneRoundDoesNotEndTheGroupsSchedule() throws Exception {
+        props.getHealthCheck().setIntervalMs(50);
+        stubDescribeCluster("cid");
+        java.util.concurrent.atomic.AtomicInteger reports = new java.util.concurrent.atomic.AtomicInteger();
+        org.mockito.Mockito.doAnswer(inv -> {
+            if (reports.incrementAndGet() == 1) {
+                throw new LinkageError("first round blows up");
+            }
+            return null;
+        }).when(mgr).reportHealth(anyString(), anyBoolean());
+
+        ClusterHealthChecker checker = new ClusterHealthChecker(props, mgr, factory);
+        checker.start();
+        try {
+            Thread.sleep(400);
+        } finally {
+            checker.shutdown();
+        }
+
+        // Escaping the task, the Error would end the chain: the group never probed again.
+        assertThat(reports.get()).isGreaterThanOrEqualTo(3);
     }
 
     @Test

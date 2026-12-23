@@ -42,6 +42,29 @@ class ClusterTopologyValidatorTest {
     }
 
     @Test
+    void healthCheckIntervalOfZeroFailsStartup() {
+        KafkaClusterProperties props = twoGroups();
+        props.getClusterGroups().get("analytics").getHealthCheck().setIntervalMs(0L);
+
+        // Rounds would start back to back, each opening an AdminClient per cluster.
+        assertThatThrownBy(() -> ClusterTopologyValidator.validate(props))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("interval-ms of group 'analytics'")
+                .hasMessageContaining("kafka-dr.cluster-groups.analytics.health-check.interval-ms");
+    }
+
+    @Test
+    void negativeGlobalHealthCheckTimeoutFailsStartupForTheLegacyForm() {
+        KafkaClusterProperties props = new KafkaClusterProperties();
+        props.setClusters(clusters("primary", cluster("a:9092", 1), "secondary", cluster("b:9092", 2)));
+        props.getHealthCheck().setTimeoutMs(-1);
+
+        assertThatThrownBy(() -> ClusterTopologyValidator.validate(props))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("timeout-ms of group 'default' (kafka-dr.health-check.timeout-ms) is -1");
+    }
+
+    @Test
     void failbackAfterOfAnExplicitDefaultGroupNamesItsOwnProperty() {
         KafkaClusterProperties props = new KafkaClusterProperties();
         props.setClusterGroups(groups("default", group(clusters("a", cluster("a:9092", 1)))));

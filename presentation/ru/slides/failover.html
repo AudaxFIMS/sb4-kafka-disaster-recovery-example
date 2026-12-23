@@ -7,7 +7,7 @@
 <div style="display:flex;flex-direction:column;gap:16px;border-top:4px solid #F0954F;padding:24px 0px 0px 0px">
 <p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:44px;font-weight:600;color:#F0954F">01</p>
 <h3 style="font-size:32px;font-weight:600;color:#F5F3EE">Проба</h3>
-<p style="font-size:26px;line-height:1.4;color:#B8C4D6">describeCluster каждые 5 с; глубокая проба проверяет лидеров партиций</p>
+<p style="font-size:26px;line-height:1.4;color:#B8C4D6">describeCluster каждые 5 с по часам; глубокая проба проверяет лидеров партиций</p>
 </div>
 <div style="display:flex;flex-direction:column;gap:16px;border-top:4px solid #F0954F;padding:24px 0px 0px 0px">
 <p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:44px;font-weight:600;color:#F0954F">02</p>
@@ -27,7 +27,7 @@
 <div style="display:flex;flex-direction:column;gap:16px;border-top:4px solid #F0954F;padding:24px 0px 0px 0px">
 <p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:44px;font-weight:600;color:#F0954F">05</p>
 <h3 style="font-size:32px;font-weight:600;color:#F5F3EE">Возврат</h3>
-<p style="font-size:26px;line-height:1.4;color:#B8C4D6">После 3 успешных проб и не раньше failback-after</p>
+<p style="font-size:26px;line-height:1.4;color:#B8C4D6">После 3 успешных проб, каждая в свой интервал, и не раньше failback-after</p>
 </div>
 </div>
 <p style="font-size:28px;line-height:1.4;color:#B8C4D6;width:1500px">Состояние переключения хранится в <span style="color:#F0954F">FailoverStateStore</span> (in-memory или Redis): окно failback-after переживает рестарт приложения.</p>
@@ -35,5 +35,5 @@
 <p style="font-size:24px;color:#8FA0B8">Kafka DR Starter</p>
 <p style="font-size:24px;color:#8FA0B8">5</p>
 </div>
-<aside>Цифры — значения по умолчанию, все настраиваются, в том числе отдельно для каждой группы кластеров. Продюсер может ускорить переключение: если отправка доказала, что кластер недоступен, он помечается нездоровым сразу, не дожидаясь проб. failback-after — время суток, до которого автоматический возврат на основной кластер запрещён (например, ночное окно обслуживания). Чтобы окно соблюдалось и после рестарта, состояние хранится во внешнем хранилище — в примере это Redis.</aside>
+<aside>Цифры — значения по умолчанию, все настраиваются, в том числе отдельно для каждой группы кластеров. Продюсер может ускорить переключение: если отправка доказала, что кластер недоступен, он помечается нездоровым сразу, не дожидаясь проб. failback-after — время суток, до которого автоматический возврат на основной кластер запрещён (например, ночное окно обслуживания). Чтобы окно соблюдалось и после рестарта, состояние хранится во внешнем хранилище — в примере это Redis. Пробы идут по часам: если раунд затянулся дольше интервала, пропущенные такты не догоняются пачкой, поэтому три успешные пробы — это три отдельных наблюдения, а не одно.</aside>
 </section>

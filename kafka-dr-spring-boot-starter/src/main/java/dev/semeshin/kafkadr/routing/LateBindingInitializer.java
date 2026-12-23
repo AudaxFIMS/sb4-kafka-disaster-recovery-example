@@ -8,6 +8,7 @@ import dev.semeshin.kafkadr.config.StartupClusterState;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cloud.stream.binder.Binder;
 import org.springframework.cloud.stream.binder.Binding;
@@ -57,6 +58,11 @@ public class LateBindingInitializer {
     private final BinderFactory binderFactory;
     private final BindingServiceProperties bindingServiceProperties;
     private final ApplicationContext applicationContext;
+    /**
+     * Decides whether a cluster just initialized is the one to run, atomically with its group's
+     * switches. Through a provider: the manager depends on this bean. Absent outside Spring.
+     */
+    private final ObjectProvider<BindingLifecycleManager> bindingLifecycleManager;
     private final Map<String, Binding<?>> lateBindings = new ConcurrentHashMap<>();
     /** Probes the uninitialized clusters in parallel, so one group's dead clusters never delay another's. */
     private final Executor probes;
@@ -71,7 +77,7 @@ public class LateBindingInitializer {
                                   BindingServiceProperties bindingServiceProperties,
                                   ApplicationContext applicationContext) {
         this(properties, properties.topology(), startupState, clusterManager, binderFactory,
-                bindingServiceProperties, applicationContext);
+                bindingServiceProperties, applicationContext, null, null);
     }
 
     /**
@@ -88,13 +94,17 @@ public class LateBindingInitializer {
                                   ActiveClusterManager clusterManager,
                                   BinderFactory binderFactory,
                                   BindingServiceProperties bindingServiceProperties,
-                                  ApplicationContext applicationContext) {
+                                  ApplicationContext applicationContext,
+                                  ObjectProvider<BindingLifecycleManager> bindingLifecycleManager) {
         this(properties, topology, startupState, clusterManager, binderFactory, bindingServiceProperties,
-                applicationContext, null);
+                applicationContext, bindingLifecycleManager, null);
     }
 
     /**
-     * @param probes runs the reachability probes; null for a pool with a thread per cluster
+     * @param bindingLifecycleManager decides whether a cluster initialized late starts; null outside
+     *                                Spring, where the active cluster is read instead
+     * @param probes                  runs the reachability probes; null for a pool with a thread per
+     *                                cluster
      */
     LateBindingInitializer(KafkaClusterProperties properties,
                            ClusterTopology topology,
@@ -103,7 +113,9 @@ public class LateBindingInitializer {
                            BinderFactory binderFactory,
                            BindingServiceProperties bindingServiceProperties,
                            ApplicationContext applicationContext,
+                           ObjectProvider<BindingLifecycleManager> bindingLifecycleManager,
                            Executor probes) {
+        this.bindingLifecycleManager = bindingLifecycleManager;
         if (probes == null) {
             this.ownedExecutor = DaemonExecutors.fixedPool("kafka-dr-late-probe-", topology.clusters().size());
             this.probes = ownedExecutor;
@@ -179,15 +191,32 @@ public class LateBindingInitializer {
                 startupState.addInitializedCluster(cluster);
                 log.info("DR_EVENT [{}] Late-initialized — bindings created", cluster);
 
-                // If this cluster is already active (switch happened before bindings existed), start consumers now
-                if (cluster.equals(clusterManager.getActiveCluster(ref.group()))) {
-                    startBindings(cluster);
+                // The group may already have switched to this cluster before its bindings existed.
+                if (startIfActive(ref)) {
                     log.info("[{}] Started late bindings (already-active)", cluster);
                 }
             } catch (Exception e) {
                 log.error("[{}] Failed to late-initialize: {}", cluster, e.getMessage(), e);
             }
         }
+    }
+
+    /**
+     * Reading the active cluster and then starting would race a switch: read B, the group fails
+     * back to A — stopping B, which is not running yet, and starting A — then B is started, and
+     * the group consumes from two clusters until its next switch. The manager decides under the
+     * group's monitor instead, against the cluster it last switched the group to.
+     */
+    private boolean startIfActive(ClusterTopology.ClusterRef ref) {
+        BindingLifecycleManager manager = bindingLifecycleManager == null ? null : bindingLifecycleManager.getIfAvailable();
+        if (manager != null) {
+            return manager.startLateInitializedIfActive(ref.id());
+        }
+        if (ref.id().equals(clusterManager.getActiveCluster(ref.group()))) {
+            startBindings(ref.id());
+            return true;
+        }
+        return false;
     }
 
     @SuppressWarnings("unchecked")

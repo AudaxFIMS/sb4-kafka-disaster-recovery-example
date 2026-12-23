@@ -42,18 +42,26 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p>State changes of a group are serialized on that group — the health checker and producers
  * forcing a failover report from different threads. Its events are queued in that order and
- * published once the state lock is released, by whichever thread gets there first. Publishing
- * under the lock would stall a failover: a switch stops listener containers synchronously, the
- * stop waits for the listener thread, and that thread may be inside a send to the same group,
- * about to report the very failure. A thread that finds another one publishing leaves its
- * events to it and returns.
+ * published once the state lock is released. Publishing under the lock would stall a failover:
+ * a switch stops listener containers synchronously, the stop waits for the listener thread, and
+ * that thread may be inside a send to the same group, about to report the very failure.
  *
- * <p>A failover forced by a producer is published on a dedicated thread of its group, never on
- * the caller's, and never behind another group's container stop.
- * The caller is usually a listener thread sending through {@code ResilientProducer}; publishing
- * there would have it stop its own container, or — with bridges between groups — two listener
- * threads stop each other's, each stop waiting out the container's shutdown timeout. The state
- * changes at once all the same, so the very next send already goes to the new cluster.
+ * <p>Every event of a group — health-driven and producer-forced alike — is published on a
+ * dedicated thread of that group, never on the reporting thread, and never behind another
+ * group's container stop. The state changes at once all the same: the very next send already
+ * goes to the new cluster, while the bindings follow on the group's thread.
+ * <ul>
+ *   <li>A producer's caller is usually a listener thread sending through
+ *       {@code ResilientProducer}; publishing there would have it stop its own container, or —
+ *       with bridges between groups — two listener threads stop each other's, each stop waiting
+ *       out the container's shutdown timeout.</li>
+ *   <li>The health checker's caller is the group's probe-round thread; moving the bindings takes
+ *       seconds (a container finishes its poll before it stops), and on that thread it would hold
+ *       back the group's next probe round — and a dependency guard pausing a consumer of another
+ *       group would hold back this group's probes as well.</li>
+ * </ul>
+ * Listeners of {@link ClusterSwitchedEvent} and {@link ClusterGroupAvailabilityEvent} therefore
+ * run on the thread {@code kafka-dr-failover-events-<group>}.
  */
 @ConditionalOnProperty(name = "kafka-dr.enabled", havingValue = "true")
 @Component
@@ -67,7 +75,7 @@ public class ActiveClusterManager {
     private final Map<String, GroupState> groupByCluster = new LinkedHashMap<>();
     /** How long queued failover side effects may take to finish at shutdown. */
     private static final Duration SHUTDOWN_GRACE = Duration.ofSeconds(2);
-    /** Publishes producer-forced failovers when given; null for one owned thread per group. */
+    /** Publishes the events of every group when given; null for one owned thread per group. */
     private final Executor injectedPublisher;
     private final Clock clock;
     /** Per-group publisher threads this manager created, shut down with it. */
@@ -88,19 +96,19 @@ public class ActiveClusterManager {
     }
 
     /**
-     * @param forcedSwitchPublisher runs the publication of producer-forced failovers; null for a
-     *                              daemon thread per group, so groups never queue behind each other
+     * @param eventsPublisher runs the publication of a group's events; null for a daemon thread
+     *                        per group, so groups never queue behind each other
      * @param clock                 time and zone {@code failback-after} is read in
      */
     ActiveClusterManager(ClusterTopology topology,
                          ApplicationEventPublisher eventPublisher,
                          FailoverStateStore failoverStateStore,
-                         Executor forcedSwitchPublisher,
+                         Executor eventsPublisher,
                          Clock clock) {
         this.clock = clock;
         this.eventPublisher = eventPublisher;
         this.failoverStateStore = failoverStateStore;
-        this.injectedPublisher = forcedSwitchPublisher;
+        this.injectedPublisher = eventsPublisher;
 
         if (topology.isEmpty()) {
             throw new IllegalStateException(
@@ -122,9 +130,9 @@ public class ActiveClusterManager {
     }
 
     /**
-     * Gives each group's queue a moment to drain before the threads go: a producer-forced failover
-     * persists its state on that thread, and dropping it would make the next start elect the
-     * cluster that just failed, ignoring failback-after.
+     * Gives each group's queue a moment to drain before the threads go: every failover — forced by
+     * a producer or decided by the health check — persists its state on that thread, and dropping
+     * it would make the next start elect the cluster that just failed, ignoring failback-after.
      */
     @PreDestroy
     void shutdown() {
@@ -317,8 +325,8 @@ public class ActiveClusterManager {
         private String restored;
         /** Clusters that have reported at least once; the initial election waits for the restored one. */
         private final Set<String> reported = ConcurrentHashMap.newKeySet();
-        /** Runs the publication of this group's producer-forced failovers. */
-        private final Executor forcedSwitchPublisher;
+        /** Runs the publication of this group's events — health-driven and producer-forced alike. */
+        private final Executor publisher;
         /**
          * Side effects of state changes — events to publish, failover state to persist — in the
          * order the state changed, carried out once the lock is released. Persisting may be remote
@@ -336,7 +344,7 @@ public class ActiveClusterManager {
             this.clustersByPriority = group.clustersByPriority().stream()
                     .map(ClusterTopology.ClusterRef::id)
                     .toList();
-            this.forcedSwitchPublisher = publisherFor(group.name());
+            this.publisher = publisherFor(group.name());
 
             for (String id : clustersByPriority) {
                 failureCounts.put(id, new AtomicInteger(0));
@@ -402,20 +410,25 @@ public class ActiveClusterManager {
 
         void reportHealth(String clusterName, boolean healthy) {
             updateHealth(clusterName, healthy);
-            publishPending();
+            publishOnGroupThread();
         }
 
         void forceUnhealthy(String clusterName) {
             forceUnhealthyUnderLock(clusterName);
+            publishOnGroupThread();
+        }
+
+        /** Hands the queued events to the group's own thread; the caller returns at once. */
+        private void publishOnGroupThread() {
             if (pending.isEmpty()) {
                 return;
             }
             try {
-                forcedSwitchPublisher.execute(this::publishPending);
+                publisher.execute(this::publishPending);
             } catch (RejectedExecutionException e) {
                 // The manager is shutting down. The state has moved and nothing will consume
                 // after the context closes; a send must still end in a result, not this exception.
-                log.debug("DR_EVENT {}Shutting down — switch of group '{}' not published", logPrefix, name);
+                log.debug("DR_EVENT {}Shutting down — events of group '{}' not published", logPrefix, name);
             }
         }
 

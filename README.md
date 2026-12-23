@@ -141,7 +141,7 @@ set of interchangeable clusters with its own active cluster and its own failover
 - **Per-topic handler mapping** — business logic methods are mapped to topics via configuration
 - **Unified property model** — consumers and producers use the same `default-*-properties` + per-topic `properties` merge pattern
 - **Conditional activation** — all DR components are gated by `kafka-dr.enabled`; without it, the app is a standard Spring Boot application
-- **SSL/SASL support** — security properties from `default-environment.configuration` are applied to all AdminClient operations
+- **SSL/SASL support** — per cluster, per cluster group, or per consumer and producer; the cluster-level security properties are applied to all AdminClient operations
 - **Custom headers** — `ResilientProducer.send()` accepts optional user headers or pre-built `Message<?>`
 - **Standard Kafka key for idempotency** — uses `KafkaHeaders.KEY` / `KafkaHeaders.RECEIVED_KEY` instead of custom headers; Kafka key is always available and doubles as the idempotency key
 - **Framework / application separation** — reusable starter JAR + application-specific handlers via `MessageProcessor` interface
@@ -843,6 +843,101 @@ kafka-dr:
 > `configuration.schema.registry.url` there sends all of them to one registry. The starter logs a
 > warning at startup when that happens while clusters have registries of their own.
 
+#### SSL/SASL per cluster, consumer and producer
+
+A Kafka client's configuration is assembled from five levels, each overriding the previous one
+key by key:
+
+| # | Level | Where it lands |
+|---|---|---|
+| 1 | `kafka-dr.default-environment` | binder of every cluster |
+| 2 | `cluster-groups.<g>.default-environment` | binder of every cluster in the group |
+| 3 | `cluster-groups.<g>.clusters.<c>.environment` (or `clusters.<c>.environment`) | binder of that cluster |
+| 4 | `default-consumer-properties` / `default-producer-properties` → `configuration` | every binding |
+| 5 | `consumers.<name>.properties.configuration` / `producers.<name>.properties.configuration` | that consumer's or producer's binding — **wins** |
+
+Levels 1–3 become the binder's `configuration`, levels 4–5 the binding's
+`spring.cloud.stream.kafka.bindings.<binding>.consumer|producer.configuration`. The binder puts
+its own configuration first and the binding's on top (`BindingUtils.createConsumerConfigs` /
+`createProducerConfigs` in Spring Cloud Stream), so the `ssl.*` and `sasl.*` keys follow the
+same order as any other Kafka client property.
+
+**One certificate per cluster, shared by every client on it** — the cluster's `environment`:
+
+```yaml
+kafka-dr:
+  cluster-groups:
+    core:
+      clusters:
+        a:
+          bootstrap-servers: core-a:9093
+          environment:
+            spring.cloud.stream.kafka.binder.configuration:
+              security.protocol: SSL
+              ssl.truststore.location: /certs/core-truststore.p12
+              ssl.truststore.password: ${CORE_TS_PASS}
+```
+
+**A certificate of its own for one consumer or producer** — its `properties.configuration`:
+
+```yaml
+kafka-dr:
+  consumers:
+    orders-bridge:
+      cluster-group: core
+      topic: orders
+      properties:
+        configuration:
+          ssl.keystore.location: /certs/orders-bridge.p12
+          ssl.keystore.password: ${ORDERS_BRIDGE_KS_PASS}
+
+  producers:
+    order-analytics:
+      cluster-group: analytics
+      topic: order-analytics
+      properties:
+        configuration:
+          ssl.keystore.location: /certs/order-analytics.p12
+          ssl.keystore.password: ${ORDER_ANALYTICS_KS_PASS}
+```
+
+Keys merge one by one, so the truststore and `security.protocol` can stay on the cluster while
+the client brings only its keystore — the usual mTLS setup where each service has its own
+identity for ACLs.
+
+> **A client's certificate is used on every cluster of its group.** After a failover the
+> consumer connects to `core-b` with the same keystore, so every cluster of the group must accept
+> it — a shared CA, for one.
+
+**A different certificate per client *and* per cluster** has no configuration of its own:
+
+- A producer has one binding for all clusters of its group (the cluster is chosen per send), so
+  its `properties` cannot differ by cluster.
+- A consumer has a binding per cluster, but its name (`ordersBridgeCoreA-in-0`) is internal to
+  the starter, and the starter's generated properties take precedence over hand-written ones for
+  the same key. Do not rely on it.
+- In code, a `ConsumerConfigCustomizer` / `ProducerConfigCustomizer` bean (Spring Cloud Stream)
+  is called with the final properties, binding name and destination after all five levels are
+  merged; `bootstrap.servers` in those properties tells which cluster it is:
+
+```java
+@Bean
+ProducerConfigCustomizer perClusterKeystore() {
+    return (props, bindingName, destination) -> {
+        if (String.valueOf(props.get("bootstrap.servers")).contains("core-b")) {
+            props.put("ssl.keystore.location", "/certs/order-analytics-core-b.p12");
+        }
+    };
+}
+```
+
+> **The starter's own AdminClients see levels 1–3 only.** The health check, deep probe, the
+> producer's reachability checks and [topic provisioning](#topic-provisioning) connect with the
+> cluster's configuration, without any consumer's or producer's certificate. The cluster level
+> must therefore hold credentials that can at least describe the cluster (and its topics, and
+> create them where `auto-create-topics` is on) — otherwise the cluster is reported DOWN even
+> though its consumers could connect.
+
 ### Cluster Groups
 
 A **cluster group** is one logical Kafka: a set of interchangeable clusters kept in sync by
@@ -894,9 +989,11 @@ same name; a field left unset inherits it.
 | `health-check.*` | All fields, `interval-ms` included — each group is probed on its own schedule |
 | `failover.seek-by-timestamp`, `failover.failback-after` | An empty `failback-after: ""` switches a global window off for the group |
 | `default-environment` | Merged key by key: global → group → cluster, nearest wins |
-| `auto-create-topics` | A group's clusters get only that group's topics |
+| `auto-create-topics` | A group's clusters get only that group's topics — see [Per cluster group](#per-cluster-group) |
 
-`idempotency`, `debug` and `default-consumer/producer-properties` stay global.
+`idempotency`, `debug` and `default-consumer/producer-properties` stay global. Kafka client
+settings can still be shared by a group's consumers or producers — see
+[Settings shared within a group](#settings-shared-within-a-group).
 
 **Names.** Binder names are global to Spring Cloud Stream, and two groups may both have a
 `primary`, so a cluster's binder id is `<group>-<cluster>`; bean and binding names carry the
@@ -938,6 +1035,13 @@ consumer or producer without one is rejected.
 - `ClusterSwitchedEvent.getGroup()` names the group that switched;
   `ClusterGroupAvailabilityEvent` reports a group losing its last healthy cluster, or regaining
   one.
+- Groups fail over independently in time as well. Each group is probed on its own thread, and
+  its events — `ClusterSwitchedEvent`, `ClusterGroupAvailabilityEvent` — are published on a
+  thread of its own, `kafka-dr-failover-events-<group>`, whether the health check or a producer
+  caused them; your listeners of these events run there. Moving a group's consumer bindings
+  (a container finishes its poll before it stops, which takes seconds) is serialized per group:
+  two groups failing over at once move in parallel, and neither delays the other's — or its
+  own — next health probe. The active cluster changes at once; the bindings follow on that thread.
 - The health endpoint keeps its flat layout with one group; with several every detail is
   prefixed, e.g. `group.core.activeCluster`, `group.core.cluster.primary: UP`.
 - A custom `FailoverStateStore` must implement the per-group methods and return `true` from
@@ -948,6 +1052,80 @@ consumer or producer without one is rejected.
 > Link), replicating only between that group's clusters. Replicating one group's topics into
 > another group's clusters mixes two independent Kafkas. `docker-compose-multigroup.yml` runs
 > one MirrorMaker 2 per group.
+
+#### Settings shared within a group
+
+**Kafka client properties for every consumer or producer of a group.** A group's
+`default-environment` reaches the binder of each of its clusters, and the binder's standard
+`consumer-properties` / `producer-properties` maps apply to every consumer / producer on it:
+
+```yaml
+kafka-dr:
+  cluster-groups:
+    analytics:
+      default-environment:
+        spring.cloud.stream.kafka.binder:
+          consumer-properties:          # every consumer of group analytics
+            max.poll.records: 200
+            max.poll.interval.ms: 600000
+            ssl.keystore.location: /certs/analytics-consumers.p12
+          producer-properties:          # every producer of group analytics
+            linger.ms: 20
+            compression.type: zstd
+      clusters:
+        a: { bootstrap-servers: an-a:9092, priority: 1 }
+        b: { bootstrap-servers: an-b:9092, priority: 2 }
+```
+
+> **The global defaults beat the group here.** These maps sit on the binder, which is weaker
+> than the binding — and the binding carries not only the consumer's own
+> `properties.configuration` but also the global `default-consumer-properties.configuration`
+> (and `default-producer-properties.configuration`). The effective order, last wins:
+>
+> `binder.configuration` → **`binder.consumer-properties` (group)** →
+> `default-consumer-properties.configuration` (global) → `consumers.<n>.properties.configuration`
+>
+> A global `max.poll.records: 500` therefore hides the group's `200`. Keep a key that differs
+> by group out of the global `default-*-properties`.
+
+**Binding settings — `ack-mode`, `concurrency`, `max-attempts`, `ack`, `batch`, `depends-on`,
+`content-type` — have no group level.** To write them once for several consumers (all of a
+group, or only some of them), use YAML anchors in `application.yml`:
+
+```yaml
+kafka-dr:
+  consumers:
+    orders-bridge:
+      cluster-group: core
+      topic: orders
+      handler: bridgeOrder
+      properties: &core-manual-ack       # declared once
+        ack-mode: MANUAL_IMMEDIATE
+        max-attempts: 1
+        concurrency: 3
+        configuration:
+          max.poll.interval.ms: 600000
+
+    payments-bridge:
+      cluster-group: core
+      topic: payments
+      handler: bridgePayment
+      properties:
+        <<: *core-manual-ack             # reused
+        concurrency: 1                   # one key overridden
+```
+
+- Anchors live within one YAML file; `.properties` files, environment variables, ConfigMaps
+  in key form or Vault cannot express them.
+- `<<` merges the top level only. A consumer that declares its own `configuration:` replaces
+  the anchor's `configuration` **entirely** — give the nested map an anchor of its own if both
+  are needed.
+
+> Do not use `spring.cloud.stream.kafka.default.consumer.*` in a group's `default-environment`
+> for this. Spring Cloud Stream would pick it up, but the starter reads `ack-mode` and `ack`
+> from its own consumer configuration (`AckPolicy`, `ConsumerConfigValidator`,
+> `DependencyGuard`), would not see the value, and would act on an acknowledgment mode the
+> container does not use.
 
 #### Bridging between groups: `depends-on`
 
@@ -1080,6 +1258,10 @@ kafka-dr:
 Per-topic `properties` are merged on top. Kafka client properties go under `configuration:`; everything else is routed by name into the core or Kafka-extension binding namespace — see [Consumers](#consumers).
 
 > These defaults apply to **every** consumer and producer. Batch tuning such as `max.poll.records` belongs in the per-consumer `batch:` block instead, or consumers that do not batch inherit it too.
+
+> These defaults are global, and their `configuration` outranks a cluster group's
+> `consumer-properties` / `producer-properties`. For settings shared by the clients of one group
+> only, see [Settings shared within a group](#settings-shared-within-a-group).
 
 > **Note:** `key.serializer` is set to `StringSerializer` because the default `ByteArraySerializer` fails when Spring Cloud Stream passes message keys as Strings.
 
@@ -1677,12 +1859,60 @@ group has left.
 > [Producer Error Handling](#producer-error-handling). Create topics before the application
 > starts, or keep `auto-create-topics: true`.
 
+#### Per cluster group
+
+Each [cluster group](#cluster-groups) may set `auto-create-topics` itself; a group without it
+inherits the global flag (`false` by default). To create topics in one group only:
+
+```yaml
+kafka-dr:
+  # auto-create-topics: false        # global, false by default
+
+  cluster-groups:
+    core:
+      # no flag -> the global false: topics of core are not created
+      clusters:
+        a: { bootstrap-servers: core-a:9092, priority: 1 }
+        b: { bootstrap-servers: core-b:9092, priority: 2 }
+
+    analytics:
+      auto-create-topics: true       # topics are created in analytics only
+      default-environment:
+        spring.cloud.stream.kafka.binder:
+          replication-factor: 3      # replication factor of created topics
+      clusters:
+        a: { bootstrap-servers: an-a:9092, priority: 1 }
+        b: { bootstrap-servers: an-b:9092, priority: 2 }
+```
+
+The reverse works too: `auto-create-topics: true` globally and `false` in the group that must
+not get any.
+
+- **Only the group's own topics** — those of consumers and producers with
+  `cluster-group: analytics`. Topics of `core` never reach the analytics clusters.
+- **On every reachable cluster of the group**, standbys included: at startup, and when a
+  cluster that was down at startup comes back (`LateBindingInitializer`).
+- **Missing topics only**; existing ones are left as they are.
+- **Replication factor** — `spring.cloud.stream.kafka.binder.replication-factor` from the
+  merged environment (global → group → cluster, nearest wins); unset, the broker's default.
+- **Partitions** — always the broker's `num.partitions`; create the topic beforehand for any
+  other count.
+- **A failure does not stop the application** — e.g. no `CREATE` ACL: the log shows
+  `[analytics-a] Topic provisioning failed: …` and startup goes on. Provisioning connects with
+  the cluster's own configuration (levels 1–3 in
+  [SSL/SASL per cluster, consumer and producer](#sslsasl-per-cluster-consumer-and-producer)).
+
+In a group without automatic creation create the topics before the application starts: the
+limitation above applies to its producers. Do not turn the binder's own flag on in the group's
+`default-environment` instead — it creates topics lazily on the active cluster only, for the
+reasons above.
+
 ### Health Check & Failover Tuning
 
 ```yaml
 kafka-dr:
   health-check:
-    interval-ms: 5000       # How often to probe each cluster (wall-clock, fixed rate)
+    interval-ms: 5000       # How often to probe each cluster (wall-clock rhythm, see below)
     timeout-ms: 2000         # AdminClient timeout per probe (default: 2000)
     failure-threshold: 2     # Consecutive failures → unhealthy (default: 2; also retry count for send errors)
     recovery-threshold: 3    # Consecutive successes → healthy (default: 3)
@@ -1691,7 +1921,9 @@ kafka-dr:
     deep-probe-min-isr: 2    # min in-sync replicas per partition (default: 0 — disabled)
 ```
 
-**Time to fail over** ≈ `failure-threshold × interval-ms` + the binding switch. With the defaults that is `2 × 5000ms` ≈ **10 s**. Lower `failure-threshold` to 1 for the fastest reaction (at the cost of reacting to transient blips), or raise it to debounce flapping clusters. The probe cadence is wall-clock (`fixedRate`): probes for all clusters run **in parallel**, each bounded by `timeout-ms` (the bound covers the initial socket connection setup too), so a slow or unreachable cluster never stretches the interval or delays the other clusters' probes. `recovery-threshold` is intentionally higher than `failure-threshold` — leave a failed cluster quickly, return to it cautiously.
+**Time to fail over** ≈ `failure-threshold × interval-ms` + the binding switch. With the defaults that is `2 × 5000ms` ≈ **10 s**. Lower `failure-threshold` to 1 for the fastest reaction (at the cost of reacting to transient blips), or raise it to debounce flapping clusters. The probe cadence is wall-clock: while a round is shorter than `interval-ms`, a group's rounds start every `interval-ms`, however long the round takes. Probes for all clusters of a group run **in parallel**, each bounded by `timeout-ms` (the bound covers the initial socket connection setup too), so a slow or unreachable cluster never delays the other clusters' probes. `recovery-threshold` is intentionally higher than `failure-threshold` — leave a failed cluster quickly, return to it cautiously.
+
+A round can outlast the interval: while a broker is down its probe waits out `timeout-ms` (up to three times that with `deep-probe`), plus a grace of 2 s. The next round then starts at once and the rhythm continues from it; the ticks it missed are dropped, not made up. No two rounds of a group start less than `interval-ms` apart (`interval-ms` and `timeout-ms` must be greater than zero; startup fails otherwise), so every report the thresholds count is an observation of its own — a cluster that has just come back needs `recovery-threshold` rounds spread over at least `(recovery-threshold − 1) × interval-ms` to be trusted again. (Plain fixed-rate scheduling would run the missed rounds back to back, and pass a `recovery-threshold` of 3 within milliseconds.)
 
 With [cluster groups](#cluster-groups) every setting here can be narrowed per group, and each group is probed on its own schedule at its own `interval-ms`, from its own probe pool — probes hanging in one group never delay another group's past their deadline. Deep probe checks only the topics of the group being probed. A round cut short by application shutdown reports nothing, so stopping the app never fails a group over.
 
@@ -1925,6 +2157,8 @@ default void rollback(String clusterName, String consumerName, List<Message<?>> 
 
 > **Migration note:** when a send proves the active cluster down, the failover it forces — `ClusterSwitchedEvent` and the binding switch — is now published on a `kafka-dr-failover-events-<group>` thread, after `send()` has returned, no longer on the sending thread. The active cluster itself changes before `send()` returns. A listener that relied on running on the sender's thread, or on the switch being complete when `send()` returns, must not.
 
+> **Migration note:** the same now holds for failovers and failbacks the health check decides, and for `ClusterGroupAvailabilityEvent`: they are published on `kafka-dr-failover-events-<group>`, no longer on the health-check thread (`kafka-dr-health-*`), and the active cluster has already changed when a listener runs. A listener that relied on the health-check thread, or that blocks for long, now delays only its own group's later events. `health-check.interval-ms` and `timeout-ms` of zero or less now fail startup.
+
 > **Migration note:** producer bindings are now always synchronous. A `sync: false` under `default-producer-properties` or a producer's `properties` fails startup; without the setting the starter sets `sync: true` itself.
 
 > **Migration note:** code that records watermarks itself must do so through `LastProcessedTimestampTracker.forConsumer(consumerName)`. Calling `update`/`advance` on the injected bean records under the old unscoped key, which no seek reads any more; the first such call logs a warning.
@@ -2088,7 +2322,22 @@ When a cluster recovers after startup:
 2. Creates binder via `BinderFactory`
 3. Creates consumer bindings with proper Kafka properties
 4. Provisions topics if `auto-create-topics` is enabled
-5. If cluster is already active → starts consumers immediately
+5. If the group has already switched to this cluster → starts consumers immediately
+
+Step 5 is decided by `BindingLifecycleManager` under the group's lock, against the cluster it last
+switched the group's bindings to — not by reading the active cluster, which a switch can overtake:
+read "B is active", the group fails back to A (stopping B, not running yet, and starting A), then
+B started anyway, and the group would consume from both clusters until its next switch. Before the
+group's initial election nothing is started; the election's switch does that.
+
+Once the application begins to stop, no consumer binding is started any more — neither by a
+switch still queued on a group's events thread, nor for a cluster initialized late; a switch
+still stops the cluster it leaves. The bindings of clusters initialized late are stopped then
+too: Spring Cloud Stream stops only the bindings it created at startup, and a group running on
+such a cluster would otherwise keep consuming while the context closes. `BindingLifecycleManager`
+is a `SmartLifecycle` at phase `DEFAULT_PHASE - 2000`: after the health checker, before Spring
+Cloud Stream's input bindings. Stopping and starting the context again (`context.stop()` /
+`start()`) is not supported: consumers resume only at the group's next switch.
 
 ### Timestamp-Based Seek on Failover
 

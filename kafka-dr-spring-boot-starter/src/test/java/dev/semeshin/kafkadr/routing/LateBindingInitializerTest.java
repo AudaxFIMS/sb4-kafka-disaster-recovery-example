@@ -182,6 +182,28 @@ class LateBindingInitializerTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void theBindingManagerDecidesWhetherALateClusterStarts() {
+        staticHelper.when(() -> KafkaAdminHelper.probeCluster(eq("secondary"), any())).thenReturn(true);
+        staticHelper.when(() -> KafkaAdminHelper.probeCluster(eq("primary"), any())).thenReturn(false);
+        // The read a switch could overtake says "active"; the manager, which switched away, says no.
+        when(clusterManager.getActiveCluster("default")).thenReturn("secondary");
+        BindingLifecycleManager manager = mock(BindingLifecycleManager.class);
+        when(manager.startLateInitializedIfActive("secondary")).thenReturn(false);
+        org.springframework.beans.factory.ObjectProvider<BindingLifecycleManager> provider =
+                mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(manager);
+
+        new LateBindingInitializer(properties, properties.topology(), startupState, clusterManager,
+                binderFactory, bindingServiceProperties, applicationContext, provider, Runnable::run)
+                .checkAndInitializeClusters();
+
+        verify(manager).startLateInitializedIfActive("secondary");
+        verify(binding, never()).start();
+        assertThat(startupState.isInitialized("secondary")).isTrue();
+    }
+
+    @Test
     void startBindingsTogglesEachLateBindingForCluster() {
         staticHelper.when(() -> KafkaAdminHelper.probeCluster(eq("primary"), any())).thenReturn(true);
         staticHelper.when(() -> KafkaAdminHelper.probeCluster(eq("secondary"), any())).thenReturn(false);
@@ -392,7 +414,7 @@ class LateBindingInitializerTest {
         });
 
         new LateBindingInitializer(properties, properties.topology(), startupState, clusterManager,
-                binderFactory, bindingServiceProperties, applicationContext, Runnable::run)
+                binderFactory, bindingServiceProperties, applicationContext, null, Runnable::run)
                 .checkAndInitializeClusters();
 
         // Probed together, so a cluster waiting out its timeout never delays another's initialization.
@@ -402,7 +424,7 @@ class LateBindingInitializerTest {
     private LateBindingInitializer newInitializer() {
         // Probes on the calling thread: the static KafkaAdminHelper mock is thread-local.
         return new LateBindingInitializer(properties, properties.topology(), startupState, clusterManager,
-                binderFactory, bindingServiceProperties, applicationContext, Runnable::run);
+                binderFactory, bindingServiceProperties, applicationContext, null, Runnable::run);
     }
 
     private static KafkaClusterProperties twoClusterProperties() {

@@ -24,11 +24,11 @@ import org.springframework.context.SmartLifecycle;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.stereotype.Component;
 
-import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -40,6 +40,13 @@ import java.util.concurrent.TimeUnit;
  * can be probed more often than the rest, and probes of one group that hang — an AdminClient
  * waiting out its close against a black-holed broker — can only ever queue behind each other,
  * never delay another group's probes past their deadline and fail it over for nothing.
+ *
+ * <p>A group's rounds start every {@code interval-ms} by the clock, however long a round takes —
+ * as long as it takes less than the interval. A round that overruns it (probes waiting out
+ * {@code timeout-ms} against a dead broker) is followed by exactly one round at once, and the
+ * rhythm continues from there: missed ticks are dropped, never made up in a burst. Two rounds
+ * therefore never start less than {@code interval-ms} apart, so every report the
+ * {@code failure-threshold} and {@code recovery-threshold} count is an observation of its own.
  *
  * <p>The schedules are started with the application context and cancelled before it shuts down.
  * A round interrupted by the shutdown reports nothing: an interrupted wait says nothing about the
@@ -60,7 +67,7 @@ public class ClusterHealthChecker implements HealthIndicator, SmartLifecycle, Cl
     private final Map<String, ExecutorService> probeExecutors = new LinkedHashMap<>();
     /** Kafka client properties per cluster id, resolved once — they do not change at run time. */
     private final Map<String, Map<String, String>> clientProperties = new LinkedHashMap<>();
-    private final List<ScheduledFuture<?>> schedules = new ArrayList<>();
+    private final List<GroupSchedule> schedules = new ArrayList<>();
     private ThreadPoolTaskScheduler scheduler;
     private volatile boolean running;
     /** Set once stopping begins; a round still in flight then reports nothing. */
@@ -94,9 +101,8 @@ public class ClusterHealthChecker implements HealthIndicator, SmartLifecycle, Cl
     }
 
     /**
-     * Schedules every group at fixed rate (not fixed delay) so the cadence is wall-clock —
-     * the interval is not stretched by how long the probes take. Probes run in parallel and
-     * each is bounded by timeout-ms, so a round can't exceed roughly that bound.
+     * Starts every group's rounds: the first at once, the next ones as described in the class
+     * documentation — on a wall-clock rhythm, without catching up on ticks a long round missed.
      */
     @Override
     public synchronized void start() {
@@ -110,24 +116,93 @@ public class ClusterHealthChecker implements HealthIndicator, SmartLifecycle, Cl
         scheduler.setThreadNamePrefix("kafka-dr-health-");
         scheduler.setDaemon(true);
         scheduler.initialize();
-        for (ClusterTopology.Group group : topology.groups()) {
-            Duration interval = Duration.ofMillis(group.healthCheck().getIntervalMs());
-            schedules.add(scheduler.scheduleAtFixedRate(() -> checkGroupSafely(group), interval));
-        }
         running = true;
+        for (ClusterTopology.Group group : topology.groups()) {
+            GroupSchedule schedule = new GroupSchedule(group, scheduler.getScheduledExecutor());
+            schedules.add(schedule);
+            schedule.startNow();
+        }
     }
 
     @Override
     public synchronized void stop() {
         // First, so a round interrupted by the shutdown below knows not to report.
         stopping = true;
-        schedules.forEach(schedule -> schedule.cancel(false));
+        schedules.forEach(GroupSchedule::cancel);
         schedules.clear();
         if (scheduler != null) {
             scheduler.shutdown();
             scheduler = null;
         }
         running = false;
+    }
+
+    /**
+     * The rounds of one group. Not {@code scheduleAtFixedRate}: after a round longer than the
+     * period it starts the missed executions back to back, and three rounds a few milliseconds
+     * apart pass a {@code recovery-threshold} of 3 on what is one observation of a cluster that
+     * has only just come back. Not {@code scheduleWithFixedDelay} either: that stretches every
+     * interval by the round's duration, and the failover with it.
+     */
+    private final class GroupSchedule implements Runnable {
+
+        private final ClusterTopology.Group group;
+        private final ScheduledExecutorService executor;
+        private final long intervalNanos;
+        /** When the current round was due; the next one is due an interval later. */
+        private long dueNanos;
+        private ScheduledFuture<?> next;
+
+        private GroupSchedule(ClusterTopology.Group group, ScheduledExecutorService executor) {
+            this.group = group;
+            this.executor = executor;
+            this.intervalNanos = TimeUnit.MILLISECONDS.toNanos(group.healthCheck().getIntervalMs());
+        }
+
+        /** Called under the checker's lock. */
+        private void startNow() {
+            dueNanos = System.nanoTime();
+            next = executor.schedule(this, 0, TimeUnit.NANOSECONDS);
+        }
+
+        @Override
+        public void run() {
+            try {
+                checkGroupSafely(group);
+            } catch (Throwable t) {
+                // The executor would keep it in a future nobody reads, and the chain would end:
+                // the group never probed again, its health frozen. A fixed-rate schedule of the
+                // task scheduler logged and went on; so does this.
+                log.error("[{}] Health check round failed", group.name(), t);
+            } finally {
+                scheduleNext();
+            }
+        }
+
+        private void scheduleNext() {
+            synchronized (ClusterHealthChecker.this) {
+                if (!running || stopping || next == null) {
+                    return;
+                }
+                long now = System.nanoTime();
+                dueNanos += intervalNanos;
+                if (dueNanos - now < 0) {
+                    // The round overran its interval: one round now, the rhythm from there.
+                    log.debug("[{}] Health check round took longer than interval-ms ({} ms); next round starts now",
+                            group.name(), group.healthCheck().getIntervalMs());
+                    dueNanos = now;
+                }
+                next = executor.schedule(this, dueNanos - now, TimeUnit.NANOSECONDS);
+            }
+        }
+
+        /** Called under the checker's lock: a round in flight finds {@code next} cleared and stops there. */
+        private void cancel() {
+            if (next != null) {
+                next.cancel(false);
+                next = null;
+            }
+        }
     }
 
     @Override

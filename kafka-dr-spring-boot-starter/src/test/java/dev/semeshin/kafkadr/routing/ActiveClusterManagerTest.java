@@ -692,6 +692,82 @@ class ActiveClusterManagerTest {
     }
 
     @Test
+    void healthDrivenSwitchIsPublishedOffTheProbeThreadAndGroupsDoNotQueue() throws Exception {
+        java.util.concurrent.CountDownLatch coreMoving = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch analyticsSwitched = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<Thread> publishingThread = new java.util.concurrent.atomic.AtomicReference<>();
+        ApplicationEventPublisher slow = event -> {
+            if (event instanceof ClusterSwitchedEvent e && e.getNewCluster().equals("core-secondary")) {
+                publishingThread.set(Thread.currentThread());
+                coreMoving.countDown();
+                try {
+                    release.await(5, java.util.concurrent.TimeUnit.SECONDS);   // core's containers stopping
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            if (event instanceof ClusterSwitchedEvent e && e.getNewCluster().equals("analytics-dc2")) {
+                analyticsSwitched.countDown();
+            }
+        };
+        // The production wiring: one publisher thread per group.
+        ActiveClusterManager mgr = new ActiveClusterManager(twoGroups(), slow, new InMemoryFailoverStateStore());
+        try {
+            allHealthy(mgr);
+
+            // Core's probe thread reports the failure and is free again while the bindings move.
+            java.util.concurrent.CompletableFuture.runAsync(() -> {
+                for (int i = 0; i < 3; i++) mgr.reportHealth("core-primary", false);
+            }).get(1, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(coreMoving.await(2, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThat(publishingThread.get().getName()).isEqualTo("kafka-dr-failover-events-core");
+            assertThat(mgr.getActiveCluster("core")).isEqualTo("core-secondary");
+
+            // Core's next round is not held back by its own switch either: the report that brings
+            // primary back queues a failback behind the switch still being published, and returns.
+            java.util.concurrent.CompletableFuture.runAsync(() -> {
+                for (int i = 0; i < 3; i++) mgr.reportHealth("core-primary", true);
+            }).get(1, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(mgr.getActiveCluster("core")).isEqualTo("core-primary");
+
+            // Analytics fails over by its health check while core is still moving.
+            for (int i = 0; i < 3; i++) mgr.reportHealth("analytics-dc1", false);
+            assertThat(analyticsSwitched.await(2, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        } finally {
+            release.countDown();
+            mgr.shutdown();
+        }
+    }
+
+    @Test
+    void eventsOfOneGroupKeepTheirOrderOnTheGroupThread() throws Exception {
+        List<String> seen = java.util.Collections.synchronizedList(new ArrayList<>());
+        java.util.concurrent.CountDownLatch back = new java.util.concurrent.CountDownLatch(1);
+        ApplicationEventPublisher recording = event -> {
+            if (event instanceof ClusterSwitchedEvent e && e.getGroup().equals("core")) {
+                seen.add(e.getPreviousCluster() + "->" + e.getNewCluster());
+                if (e.getNewCluster().equals("core-primary") && e.getPreviousCluster() != null
+                        && e.getPreviousCluster().equals("core-secondary")) {
+                    back.countDown();
+                }
+            }
+        };
+        ActiveClusterManager mgr = new ActiveClusterManager(twoGroups(), recording, new InMemoryFailoverStateStore());
+        try {
+            allHealthy(mgr);
+            // Fail over and straight back; the group thread publishes the switches in that order.
+            for (int i = 0; i < 3; i++) mgr.reportHealth("core-primary", false);
+            for (int i = 0; i < 3; i++) mgr.reportHealth("core-primary", true);
+
+            assertThat(back.await(2, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThat(seen).containsSubsequence("core-primary->core-secondary", "core-secondary->core-primary");
+        } finally {
+            mgr.shutdown();
+        }
+    }
+
+    @Test
     void forcedFailoverAfterShutdownStillEndsNormally() {
         ActiveClusterManager mgr = new ActiveClusterManager(threeClusters(), publisher, new InMemoryFailoverStateStore());
         mgr.reportHealth("primary", true);

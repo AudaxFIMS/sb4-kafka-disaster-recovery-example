@@ -14,15 +14,15 @@
 </div>
 <div style="display:flex;flex-direction:column;gap:10px;background:#FCFBF8;border:1px solid #E2DED5;border-radius:16px;padding:28px">
 <h3 style="font-size:30px;font-weight:600;color:#1A2433">Late start</h3>
-<p style="font-size:24px;line-height:1.4;color:#4A5568">A cluster down at startup is attached once it comes back</p>
+<p style="font-size:24px;line-height:1.4;color:#4A5568">A cluster down at startup is attached once it comes back, and starts only if its group is on it</p>
 </div>
 <div style="display:flex;flex-direction:column;gap:10px;background:#FCFBF8;border:1px solid #E2DED5;border-radius:16px;padding:28px">
 <h3 style="font-size:30px;font-weight:600;color:#1A2433">Topics everywhere</h3>
-<p style="font-size:24px;line-height:1.4;color:#4A5568">auto-create-topics creates them on every cluster up front, not at failover</p>
+<p style="font-size:24px;line-height:1.4;color:#4A5568">auto-create-topics creates them up front on every cluster — of all groups or one</p>
 </div>
 <div style="display:flex;flex-direction:column;gap:10px;background:#FCFBF8;border:1px solid #E2DED5;border-radius:16px;padding:28px">
-<h3 style="font-size:30px;font-weight:600;color:#1A2433">Schema Registry</h3>
-<p style="font-size:24px;line-height:1.4;color:#4A5568">A registry per cluster; Avro, JSON, native</p>
+<h3 style="font-size:30px;font-weight:600;color:#1A2433">Schema Registry, SSL</h3>
+<p style="font-size:24px;line-height:1.4;color:#4A5568">A registry per cluster; a certificate per cluster, group or client</p>
 </div>
 <div style="display:flex;flex-direction:column;gap:10px;background:#FCFBF8;border:1px solid #E2DED5;border-radius:16px;padding:28px">
 <h3 style="font-size:30px;font-weight:600;color:#1A2433">Startup checks</h3>
@@ -41,5 +41,5 @@
 <p style="font-size:24px;color:#6A7179">Kafka DR Starter</p>
 <p style="font-size:24px;color:#6A7179">10</p>
 </div>
-<aside>An overview of the remaining features. Batch: split mode runs records one by one with deduplication and commits the processed prefix; standard hands the handler the whole envelope. Startup checks are part of the philosophy: a configuration that looks protected but loses data — depends-on without a manual ack, or asynchronous sends — does not start at all.</aside>
+<aside>An overview of the remaining features. Batch: split mode runs records one by one with deduplication and commits the processed prefix; standard hands the handler the whole envelope. Startup checks are part of the philosophy: a configuration that looks protected but loses data — depends-on without a manual ack, or asynchronous sends — does not start at all. SSL/SASL can be set on five levels, from the shared environment down to one consumer or producer; the starter's AdminClients see the cluster level.</aside>
 </section>

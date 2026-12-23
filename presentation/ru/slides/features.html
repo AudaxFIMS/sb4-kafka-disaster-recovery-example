@@ -14,15 +14,15 @@
 </div>
 <div style="display:flex;flex-direction:column;gap:10px;background:#FCFBF8;border:1px solid #E2DED5;border-radius:16px;padding:28px">
 <h3 style="font-size:30px;font-weight:600;color:#1A2433">Поздний старт</h3>
-<p style="font-size:24px;line-height:1.4;color:#4A5568">Кластер, недоступный при старте, подключается, когда оживёт</p>
+<p style="font-size:24px;line-height:1.4;color:#4A5568">Кластер, недоступный при старте, подключается, когда оживёт, и стартует, только если группа на нём</p>
 </div>
 <div style="display:flex;flex-direction:column;gap:10px;background:#FCFBF8;border:1px solid #E2DED5;border-radius:16px;padding:28px">
 <h3 style="font-size:30px;font-weight:600;color:#1A2433">Топики везде</h3>
-<p style="font-size:24px;line-height:1.4;color:#4A5568">auto-create-topics создаёт их на всех кластерах заранее, а не в момент failover</p>
+<p style="font-size:24px;line-height:1.4;color:#4A5568">auto-create-topics создаёт их заранее на всех кластерах — всех групп или одной</p>
 </div>
 <div style="display:flex;flex-direction:column;gap:10px;background:#FCFBF8;border:1px solid #E2DED5;border-radius:16px;padding:28px">
-<h3 style="font-size:30px;font-weight:600;color:#1A2433">Schema Registry</h3>
-<p style="font-size:24px;line-height:1.4;color:#4A5568">Свой реестр у каждого кластера; Avro, JSON, native</p>
+<h3 style="font-size:30px;font-weight:600;color:#1A2433">Schema Registry и SSL</h3>
+<p style="font-size:24px;line-height:1.4;color:#4A5568">Реестр у каждого кластера; сертификат на кластер, группу или консьюмер</p>
 </div>
 <div style="display:flex;flex-direction:column;gap:10px;background:#FCFBF8;border:1px solid #E2DED5;border-radius:16px;padding:28px">
 <h3 style="font-size:30px;font-weight:600;color:#1A2433">Проверки на старте</h3>
@@ -41,5 +41,5 @@
 <p style="font-size:24px;color:#6A7179">Kafka DR Starter</p>
 <p style="font-size:24px;color:#6A7179">10</p>
 </div>
-<aside>Обзор остальных возможностей. Batch: режим split прогоняет записи по одной с дедупликацией и коммитом префикса, standard отдаёт обработчику весь конверт. Проверки на старте — важная часть философии: конфигурация, которая выглядит защищённой, но теряет данные (например, depends-on без ручного ack или асинхронная отправка), не стартует вовсе.</aside>
+<aside>Обзор остальных возможностей. Batch: режим split прогоняет записи по одной с дедупликацией и коммитом префикса, standard отдаёт обработчику весь конверт. Проверки на старте — важная часть философии: конфигурация, которая выглядит защищённой, но теряет данные (например, depends-on без ручного ack или асинхронная отправка), не стартует вовсе. SSL/SASL задаётся на пяти уровнях — от общего окружения до конкретного консьюмера или продюсера; AdminClient стартера видит уровень кластера.</aside>
 </section>

@@ -10,7 +10,7 @@
 <div style="flex:1;display:flex;flex-direction:column;gap:28px">
 <div style="display:flex;flex-direction:column;gap:8px">
 <h3 style="font-size:32px;font-weight:600;color:#F5F3EE">Each group lives on its own</h3>
-<p style="font-size:26px;line-height:1.4;color:#B8C4D6">Election, failover, failback-after, health check and environment — separately for core and analytics</p>
+<p style="font-size:26px;line-height:1.4;color:#B8C4D6">Election, failover, health check, environment and SSL — per group; groups fail over in parallel</p>
 </div>
 <div style="display:flex;flex-direction:column;gap:8px">
 <h3 style="font-size:32px;font-weight:600;color:#F5F3EE">Producers by name</h3>
@@ -26,5 +26,5 @@
 <p style="font-size:24px;color:#8FA0B8">Kafka DR Starter</p>
 <p style="font-size:24px;color:#8FA0B8">8</p>
 </div>
-<aside>A group is one logical Kafka with its own primary and standby clusters. An application can have several, and each fails over independently: analytics going down does not touch core. A physical cluster belongs to exactly one group, checked at startup. Producers are addressed by logical name, so moving a topic to another group is a configuration change only. Existing configurations without groups keep working unchanged.</aside>
+<aside>A group is one logical Kafka with its own primary and standby clusters. An application can have several, and each fails over independently: analytics going down does not touch core. A physical cluster belongs to exactly one group, checked at startup. Producers are addressed by logical name, so moving a topic to another group is a configuration change only. Groups do not wait for each other: each has its own event thread and its own lock, so stopping one group's consumers does not hold up another group's switch. A group can have its own SSL settings, shared consumer and producer settings, and topic auto-creation. Existing configurations without groups keep working unchanged.</aside>
 </section>
